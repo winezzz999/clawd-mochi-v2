@@ -105,6 +105,17 @@ int16_t  idleGazeX     = 0;    // 当前注视偏移
 #define  IDLE_BLINK_MS 3500   // 眨眼间隔
 #define  IDLE_GAZE_MS  7000   // 视线移动间隔
 
+// ── Demo sequence (auto-play every expression once) ──────────
+bool     demoMode        = false;
+uint8_t  demoStep        = 0;
+unsigned long lastDemoMs = 0;
+#define DEMO_STEP_MS 2000     // 每个表情展示时长（毫秒）
+const char* DEMO_SEQ[] = {
+  "normal", "squish", "thinking", "happy", "heart",
+  "surprised", "sleepy", "loading", "sad", "love", "idle"
+};
+const uint8_t DEMO_LEN = sizeof(DEMO_SEQ) / sizeof(DEMO_SEQ[0]);
+
 // ── Animation state ──────────────────────────────────────────
 uint8_t  loadingDot   = 0;
 unsigned long moodAnimMs  = 0;
@@ -1268,6 +1279,7 @@ canvas{width:100%;border-radius:8px;border:1.5px solid #38343a;
   <button class="mbtn" onclick="setMood('loading')">&#x21BB; loading</button>
   <button class="mbtn" onclick="setMood('sad')">&#x1F622; sad</button>
   <button class="mbtn" onclick="setMood('love')">&#x1F497; blush</button>
+  <button class="mbtn" onclick="startDemo()">&#9654; demo</button>
 </div>
 
 <div class="sec">// controls</div>
@@ -1386,6 +1398,13 @@ async function setMood(m) {
   event.target.classList.add('hi');
   if (m === 'idle') { activeView = 0; }
   toast(m);
+}
+
+async function startDemo() {
+  if (!await req('/demo')) return;
+  document.querySelectorAll('.mbtn').forEach(b => b.classList.remove('hi'));
+  event.target.classList.add('hi');
+  toast('demo: all expressions');
 }
 
 // ── Background colour ───────────────────────────────────────────
@@ -1587,6 +1606,7 @@ void routeCmd() {
   }
 
   server.send(200, "application/json", "{\"ok\":1}");
+  demoMode = false;  // 手动操作 → 打断轮播
   idleMode = false;  // Explicit view selected, disable idle
   switch (c) {
     case 'w': currentView = VIEW_EYES_NORMAL; animNormalEyes(); break;
@@ -1601,14 +1621,8 @@ void routeCmd() {
   }
 }
 
-// ── NEW: /mood?m=idle|thinking|happy|heart|surprised|sleepy|loading|sad|love ──
-void routeMood() {
-  if (!server.hasArg("m")) {
-    server.send(400, "application/json", "{\"e\":1}"); return;
-  }
-  String mood = server.arg("m");
-  server.send(200, "application/json", "{\"ok\":1}");
-
+// ── applyMood — shared by /mood and the demo sequence ───────
+void applyMood(const String& mood) {
   // Reset state for new mood
   busy = false;
   termMode = false;
@@ -1676,7 +1690,42 @@ void routeMood() {
     currentView = VIEW_EYES_NORMAL;
     idleMode = false;
     animNormalEyes();
+
+  } else if (mood == "squish") {
+    currentView = VIEW_EYES_SQUISH;
+    idleMode = false;
+    animSquishEyes();
   }
+}
+
+// ── /mood?m=idle|thinking|happy|heart|surprised|sleepy|loading|sad|love|normal|squish ──
+void routeMood() {
+  if (!server.hasArg("m")) {
+    server.send(400, "application/json", "{\"e\":1}"); return;
+  }
+  server.send(200, "application/json", "{\"ok\":1}");
+  demoMode = false;               // 手动切表情 → 打断轮播
+  applyMood(server.arg("m"));
+}
+
+// ── /demo — auto-play all expressions once, then back to idle ──
+void routeDemo() {
+  demoMode = true;
+  demoStep = 0;
+  lastDemoMs = 0;
+  busy = false;
+  termMode = false;
+  server.send(200, "application/json", "{\"ok\":1}");
+}
+
+void demoLoop() {
+  if (!demoMode) return;
+  unsigned long now = millis();
+  if (demoStep > 0 && (now - lastDemoMs) < DEMO_STEP_MS) return;
+  if (demoStep >= DEMO_LEN) { demoMode = false; return; }
+  applyMood(DEMO_SEQ[demoStep]);
+  lastDemoMs = now;
+  demoStep++;
 }
 
 void routeChar() {
@@ -1692,6 +1741,7 @@ void routeSpeed() {
 }
 
 void routeRedraw() {
+  demoMode = false;  // 手动操作 → 打断轮播
   if (server.hasArg("bg")) {
     animBgColor = hexToRgb565(server.arg("bg"));
     drawBgColor = animBgColor;
@@ -1715,12 +1765,14 @@ void routeRedraw() {
 }
 
 void routeCanvas() {
+  demoMode = false;  // 手动操作 → 打断轮播
   const bool on = server.hasArg("on") && server.arg("on") == "1";
   if (on) { currentView = VIEW_DRAW; tft.fillScreen(drawBgColor); }
   server.send(200, "application/json", "{\"ok\":1}");
 }
 
 void routeDrawClear() {
+  demoMode = false;  // 手动操作 → 打断轮播
   const String bg = server.hasArg("bg") ? server.arg("bg") : "#aa4818";
   drawBgColor = hexToRgb565(bg);
   animBgColor = drawBgColor;
@@ -1730,6 +1782,7 @@ void routeDrawClear() {
 }
 
 void routeDrawStroke() {
+  demoMode = false;  // 手动操作 → 打断轮播
   if (!server.hasArg("pts") || !server.hasArg("pen")) {
     server.send(200, "application/json", "{\"ok\":1}"); return;
   }
@@ -1869,6 +1922,7 @@ void setup() {
   server.on("/draw/stroke", HTTP_GET, routeDrawStroke);
   server.on("/backlight",   HTTP_GET, routeBacklight);
   server.on("/state",       HTTP_GET, routeState);
+  server.on("/demo",        HTTP_GET, routeDemo);
   server.onNotFound(routeNotFound);
   server.begin();
 
@@ -1898,6 +1952,7 @@ void thinkingLoop() {
 
 void loop() {
   server.handleClient();
+  demoLoop();
   idleLoop();
   thinkingLoop();
   loadingLoop();

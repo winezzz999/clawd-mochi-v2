@@ -177,6 +177,7 @@ You should see the web controller:
 | Button / control   | What it does                                            |
 | ------------------ | ------------------------------------------------------- |
 | Mood buttons       | idle · think · happy · heart · wow · sleepy · loading · sad · blush |
+| ▶ demo             | Auto-plays every expression once, then returns to idle  |
 | Classic views      | Normal eyes, Squish eyes (`> <`), Claude Code, Canvas   |
 | Speed slider       | Controls animation speed (slow / normal / fast)         |
 | Background color   | Changes background color of all views                   |
@@ -199,6 +200,7 @@ python clawd_control.py idle        # switch moods
 python clawd_control.py thinking
 python clawd_control.py happy
 python clawd_control.py backlight on/off
+python clawd_control.py demo        # play every expression once
 python clawd_control.py watch       # watch Claude Code and switch moods automatically
 ```
 
@@ -221,6 +223,7 @@ Handy for your own scripts:
 | Endpoint | Description |
 | -------- | ----------- |
 | `/mood?m=<name>` | Switch expression: `idle`, `thinking`, `happy`, `heart`, `surprised`, `sleepy`, `loading`, `sad`, `love`, `normal` |
+| `/demo` | Auto-play every expression once (2 s each), then return to idle |
 | `/cmd?k=w` / `s` / `d` / `a` | Normal eyes / Squish eyes / Code terminal / Logo animation |
 | `/char?c=<char>` | Send a character to the on-screen terminal |
 | `/speed?v=1..3` | Animation speed |
@@ -305,6 +308,10 @@ Each expression is one draw function plus (optionally) one animation loop:
 4. If it animates, call your loop from `loop()`
 
 The mood is then available as `/mood?m=yourface`.
+
+### Demo sequence
+
+The ▶ demo button plays the list in `DEMO_SEQ[]` once. Change `DEMO_STEP_MS` (default 2000) to adjust how long each expression is shown, or reorder `DEMO_SEQ[]` to change the sequence. Any manual control interrupts the demo.
 
 ### WiFi credentials
 

@@ -13,6 +13,7 @@ Clawd Mochi 电脑端控制脚本
   python clawd_control.py love        脸红
   python clawd_control.py normal      经典方块眼
   python clawd_control.py squish      眯眯眼
+  python clawd_control.py demo        轮流展示全部表情一遍
   python clawd_control.py backlight on/off   开关屏幕
   python clawd_control.py watch       监听模式（自动检测 Claude Code 状态）
 
@@ -46,6 +47,7 @@ MOODS = {
     "love":      "/mood?m=love",
     "normal":    "/mood?m=normal",
     "squish":    "/cmd?k=s",
+    "demo":      "/demo",
 }
 
 
