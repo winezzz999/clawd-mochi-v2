@@ -3,15 +3,20 @@
   <img src="pics/clawd_mochi_banner.png" alt="Clawd Mochi Logo" width="700"/>
 </p>
 
-# Clawd Mochi 🦀🤖
+# Clawd Mochi v2 🦀🤖
 
 A physical desk companion inspired by **Clawd** — the pixel-crab mascot of Claude Code by Anthropic. An ESP32-C3 drives a 1.54" color TFT display and hosts a mobile web controller — no app, no internet, no cloud required.
 
-> 🍴 **Personal fork (v2)** of [yousifamanuel/clawd-mochi](https://github.com/yousifamanuel/clawd-mochi), extended with 12 expressions, idle animation, WiFi STA mode and PC-side control scripts. Original project and 3D models by Yousif Amanuel.
+> 🍴 **Personal fork (v2)** of [yousifamanuel/clawd-mochi](https://github.com/yousifamanuel/clawd-mochi). Original project, firmware base and 3D models by **Yousif Amanuel** (MIT). This fork adds:
+>
+> - **12 animated expressions** — idle, thinking, happy, heart, surprised, sleepy, loading, sad, love, plus the original normal / squish / code / canvas views
+> - **Idle animation** — blinks and glances around, returns to idle automatically
+> - **WiFi AP + STA dual mode** — phone hotspot as before, plus joins your home WiFi so a PC can control it (static IP supported)
+> - **PC-side scripts** — `clawd_control.py` CLI and `clawd.bat` Claude Code integration
 
 **Cost: ~$6–8 · Build time: ~1 hour · Skill level: Beginner**
 
-Support the project on Instagram: [![Instagram](https://img.shields.io/badge/Instagram-E4405F?logo=instagram&logoColor=fff&style=for-the-badge)](https://instagram.com/clawd.mochi)
+Original project's Instagram: [![Instagram](https://img.shields.io/badge/Instagram-E4405F?logo=instagram&logoColor=fff&style=for-the-badge)](https://instagram.com/clawd.mochi)
 
 📦 3D printable case on MakerWorld: [https://makerworld.com/en/models/2559505-clawd-mochi-physical-claude-code-mascot#profileId-2820000](https://makerworld.com/en/models/2559505-clawd-mochi-physical-claude-code-mascot#profileId-2820000)
 
@@ -29,12 +34,24 @@ Support the project on Instagram: [![Instagram](https://img.shields.io/badge/Ins
 
 ## What it does
 
-Clawd Mochi sits on your desk and shows animated expressions on a small color display. You control it from any phone or browser by connecting to its built-in WiFi hotspot:
+Clawd Mochi sits on your desk and shows animated expressions on a small color display. You control it from any phone or browser by connecting to its built-in WiFi hotspot — or from your PC over your home network (STA mode).
 
-- **Normal eyes** — pixel-art square eyes with wiggle and blink animations
-- **Squish eyes** — `> <` happy squint with open/close animation
-- **Claude Code** — displays "Claude Code" with an interactive terminal
-- **Canvas** — draw anything on the display from your phone in real time
+### Expressions
+
+| Mood | What it looks like |
+| ---- | ------------------ |
+| `idle` / `normal` | Pixel square eyes with wiggle and blink animation |
+| `squish` | `> <` happy squint with blush |
+| `thinking` | Eyes looking up with bouncing dots |
+| `happy` | Twinkling star eyes |
+| `heart` | Glossy heart-shaped pupils that pulse |
+| `surprised` | Big round eyes with raised brows |
+| `sleepy` | Heavy eyelids with floating Z's |
+| `loading` | Spinning-wheel animation |
+| `sad` | Droopy eyes, tear and frown |
+| `love` | Blushing face with drifting hearts |
+| `code` | "Claude Code" view with an interactive terminal |
+| `canvas` | Draw on the display in real time from your phone |
 
 ---
 
@@ -104,7 +121,27 @@ Go to **Tools** and set:
 | CPU Frequency   | 160 MHz                 |
 | Upload Speed    | 921600                  |
 
-### Step 5 — Upload the sketch
+### Step 5 — Configure WiFi (optional STA mode)
+
+The sketch always starts a WiFi hotspot (`ClaWD-Mochi` / `clawd1234`) that you can control from a phone. To also join your **home WiFi** (so a PC on the same router can reach it), create a file named `wifi_secrets.h` next to `clawd_mochi.ino`:
+
+```cpp
+// wifi_secrets.h — local only, already in .gitignore
+#define STA_SSID "your-home-wifi"
+#define STA_PASS "your-password"
+```
+
+Then adjust the static IP near the top of `clawd_mochi.ino` to match your network:
+
+```cpp
+IPAddress staticIP(192, 168, 1, 104);
+IPAddress gateway(192, 168, 1, 1);
+IPAddress subnet(255, 255, 255, 0);
+```
+
+If `wifi_secrets.h` does not exist (or `STA_SSID` is left as `"your-wifi-name"`), the device skips STA mode and only runs the hotspot — everything still works.
+
+### Step 6 — Upload the sketch
 
 1. Clone or download this repo
 2. Open `clawd_mochi/clawd_mochi.ino` in Arduino IDE
@@ -117,7 +154,7 @@ Go to **Tools** and set:
 
 ## How to use it
 
-### Connect and open the controller
+### Option A — phone via the built-in hotspot
 
 1. Power the ESP32 via USB-C (any USB charger or power bank)
 2. Wait ~3 seconds for the boot animation to finish
@@ -125,23 +162,73 @@ Go to **Tools** and set:
 4. Connect to the network: **`ClaWD-Mochi`** · password: **`clawd1234`**
 5. Open a browser and go to **`http://192.168.4.1`**
 
+### Option B — PC via your home WiFi (STA mode)
+
+1. Follow Step 5 above and flash the sketch
+2. The boot screen shows both addresses: `AP: 192.168.4.1` and `LAN: 192.168.x.x`
+3. From any device on the same router, open **`http://192.168.x.x`** (the static IP you configured, e.g. `http://192.168.1.104`)
+
 You should see the web controller:
 
 <img src="pics/clawd_mochi_webpage.jpeg" alt="Webpage view" width="500"/>
 
 ### Controller features
 
-| Button / control   | What it does                                    |
-| ------------------ | ----------------------------------------------- |
-| Normal eyes        | Plays wiggle + blink animation                  |
-| Squish eyes        | Plays open/close animation                      |
-| Claude Code        | Shows code display, opens terminal              |
-| Canvas             | Enter drawing mode — draw on display from phone |
-| Speed slider       | Controls animation speed (slow / normal / fast) |
-| Background color   | Changes background color of all views           |
-| Pen color          | Sets drawing color for canvas                   |
-| Display on/off     | Toggles the backlight                           |
-| ✓ done (in canvas) | Exits canvas mode                               |
+| Button / control   | What it does                                            |
+| ------------------ | ------------------------------------------------------- |
+| Mood buttons       | idle · think · happy · heart · wow · sleepy · loading · sad · blush |
+| Classic views      | Normal eyes, Squish eyes (`> <`), Claude Code, Canvas   |
+| Speed slider       | Controls animation speed (slow / normal / fast)         |
+| Background color   | Changes background color of all views                   |
+| Pen color          | Sets drawing color for canvas                           |
+| Display on/off     | Toggles the backlight                                   |
+| Terminal input     | Type into the on-screen terminal (in Code view)         |
+| ✓ done (in canvas) | Exits canvas mode                                       |
+
+---
+
+## PC-side control
+
+Two helper scripts talk to the device over HTTP. They default to the LAN IP `192.168.1.104` — edit `CLAWD_IP` at the top of each script if yours differs.
+
+### `clawd_control.py`
+
+```bash
+pip install requests
+python clawd_control.py idle        # switch moods
+python clawd_control.py thinking
+python clawd_control.py happy
+python clawd_control.py backlight on/off
+python clawd_control.py watch       # watch Claude Code and switch moods automatically
+```
+
+### `clawd.bat`
+
+A one-liner wrapper for Claude Code on Windows (add it to your PATH):
+
+```bat
+clawd [your question]
+```
+
+It sends `thinking` before launching Claude Code, then `happy` when Claude exits successfully / `idle` on failure.
+
+---
+
+## HTTP API
+
+Handy for your own scripts:
+
+| Endpoint | Description |
+| -------- | ----------- |
+| `/mood?m=<name>` | Switch expression: `idle`, `thinking`, `happy`, `heart`, `surprised`, `sleepy`, `loading`, `sad`, `love`, `normal` |
+| `/cmd?k=w` / `s` / `d` / `a` | Normal eyes / Squish eyes / Code terminal / Logo animation |
+| `/char?c=<char>` | Send a character to the on-screen terminal |
+| `/speed?v=1..3` | Animation speed |
+| `/backlight?on=0/1` | Display on/off |
+| `/redraw?bg=%23RRGGBB` | Change background color and redraw current view |
+| `/draw/clear?bg=%23RRGGBB` | Enter canvas mode with a background color |
+| `/draw/stroke?pts=x,y;x,y&pen=%23RRGGBB` | Draw a stroke on the canvas |
+| `/state` | JSON state: `view`, `busy`, `term`, `bl`, `speed` |
 
 ---
 
@@ -208,21 +295,26 @@ Edit these constants near the top of `clawd_mochi.ino`:
 #define EYE_OY  40    // vertical offset upward
 ```
 
-### Logo animation duration
+### Adding a new expression
 
-```cpp
-// In animLogoReveal() — how long logo holds after animation
-delay(1500);       // milliseconds — change this number
+Each expression is one draw function plus (optionally) one animation loop:
 
-// Speed of the reveal drawing stroke by stroke
-delay(speedMs(8)); // lower = faster
-```
+1. Add a `VIEW_*` constant near the top
+2. Write `drawYourFace()` next to the other `draw*()` functions
+3. Add a branch in `routeMood()` (e.g. `mood == "yourface"`)
+4. If it animates, call your loop from `loop()`
+
+The mood is then available as `/mood?m=yourface`.
+
+### WiFi credentials
+
+Real WiFi credentials live in `wifi_secrets.h`, which is gitignored — never commit it to a public repo.
 
 ---
 
 ## Contributing
 
-Contributions are very welcome! Here are some ideas:
+Contributions are very welcome! Some ideas:
 
 - **New animations** — add new expressions, transitions, or idle behaviors
 - **New views** — weather display, clock, notification badges, pixel art scenes
@@ -231,16 +323,16 @@ Contributions are very welcome! Here are some ideas:
 - **OTA updates** — add over-the-air firmware updates
 - **MQTT / Home Assistant** — connect to smart home platforms
 
-To contribute: fork the repo, make your changes, and open a pull request. Please keep the single-file structure (`clawd_mochi.ino`) so it stays easy for beginners to flash.
+Please keep the single-file structure (`clawd_mochi.ino`) so it stays easy for beginners to flash.
 
 ## License
 
-This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details. Original work © 2026 Yousif Amanuel.
 
 **Note:** 3D models and media assets are licensed under **CC BY-NC-SA 4.0**.
 
 ---
 
-## Star History
+## Star History (original project)
 
 [![Star History Chart](https://api.star-history.com/svg?repos=yousifamanuel/clawd-mochi)](https://www.star-history.com/#yousifamanuel/clawd-mochi)

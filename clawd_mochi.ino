@@ -26,8 +26,9 @@
 #if __has_include("wifi_secrets.h")
   #include "wifi_secrets.h"
 #else
-  #define STA_SSID "YOUR_WIFI_SSID"
-  #define STA_PASS "YOUR_WIFI_PASSWORD"
+  // 保持 "your-wifi-name" = 不连家里 WiFi，只开热点（setup() 里据此跳过 STA）
+  #define STA_SSID "your-wifi-name"
+  #define STA_PASS ""
 #endif
 // 静态 IP（防止路由器换 IP，根据你家网络改）
 IPAddress staticIP(192, 168, 1, 104);
