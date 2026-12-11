@@ -7,6 +7,8 @@
 
 A physical desk companion inspired by **Clawd** — the pixel-crab mascot of Claude Code by Anthropic. An ESP32-C3 drives a 1.54" color TFT display and hosts a mobile web controller — no app, no internet, no cloud required.
 
+> 🍴 **Personal fork (v2)** of [yousifamanuel/clawd-mochi](https://github.com/yousifamanuel/clawd-mochi), extended with 12 expressions, idle animation, WiFi STA mode and PC-side control scripts. Original project and 3D models by Yousif Amanuel.
+
 **Cost: ~$6–8 · Build time: ~1 hour · Skill level: Beginner**
 
 Support the project on Instagram: [![Instagram](https://img.shields.io/badge/Instagram-E4405F?logo=instagram&logoColor=fff&style=for-the-badge)](https://instagram.com/clawd.mochi)

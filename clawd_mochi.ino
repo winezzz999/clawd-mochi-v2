@@ -1,6 +1,7 @@
 /*
  * ╔══════════════════════════════════════════════════════════════╗
- *   CLAWD MOCHI — ESP32-C3 Super Mini + ST7789 1.54" 240×240
+ *   CLAWD MOCHI v2 — ESP32-C3 + ST7789 1.54" 240×240
+ *   Claude Code 桌面伴侣 — 12种表情 + 待机动画
  *
  *   Wiring:
  *     SDA → GPIO 10  (hardware SPI MOSI)
@@ -12,9 +13,27 @@
  *     VCC → 3V3
  *     GND → GND
  *
- *   WiFi: "ClaWD-Mochi"  pw: clawd1234  → http://192.168.4.1
+ *   WiFi AP: "ClaWD-Mochi"  pw: clawd1234  → http://192.168.4.1
+ *   WiFi STA: 连家里路由器（改下面的 SSID 和密码）
  * ╚══════════════════════════════════════════════════════════════╝
  */
+
+// ── 家里 WiFi（改成你自己的，让电脑能同时上网+控制Clawd）────
+// 真实的 WiFi 名称/密码放在同目录的 wifi_secrets.h（已加入 .gitignore，不会上传）
+//   wifi_secrets.h 内容示例：
+//     #define STA_SSID "你的WiFi名"
+//     #define STA_PASS "你的WiFi密码"
+#if __has_include("wifi_secrets.h")
+  #include "wifi_secrets.h"
+#else
+  #define STA_SSID "YOUR_WIFI_SSID"
+  #define STA_PASS "YOUR_WIFI_PASSWORD"
+#endif
+// 静态 IP（防止路由器换 IP，根据你家网络改）
+IPAddress staticIP(192, 168, 1, 104);
+IPAddress gateway(192, 168, 1, 1);
+IPAddress subnet(255, 255, 255, 0);
+IPAddress dns(192, 168, 1, 1);
 
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7789.h>
@@ -35,36 +54,62 @@ Adafruit_ST7789 tft = Adafruit_ST7789(TFT_CS, TFT_DC, TFT_RST);
 const char* AP_SSID = "ClaWD-Mochi";
 const char* AP_PASS = "clawd1234";
 WebServer server(80);
+String staIP = "";  // 家里WiFi分配的内网IP
 
 // ── Display ───────────────────────────────────────────────────
 #define DISP_W 240
 #define DISP_H 240
 
-// ── Eye constants (shared by both eye views) ──────────────────
+// ── Eye constants ─────────────────────────────────────────────
 #define EYE_W   30
 #define EYE_H   60
 #define EYE_GAP 120
-#define EYE_OX  0     // horizontal offset
-#define EYE_OY  40    // vertical offset upward (subtracted from centre)
+#define EYE_OX  0
+#define EYE_OY  40
 
 // ── Colours ───────────────────────────────────────────────────
 uint16_t C_ORANGE, C_DARKBG, C_MUTED, C_GREEN;
+uint16_t C_PINK, C_BLUE, C_YELLOW, C_RED;
 #define C_WHITE ST77XX_WHITE
 #define C_BLACK ST77XX_BLACK
 
-// ── State ─────────────────────────────────────────────────────
-#define VIEW_EYES_NORMAL 0
-#define VIEW_EYES_SQUISH 1
-#define VIEW_CODE        2
-#define VIEW_DRAW        3
+// ── View types ────────────────────────────────────────────────
+#define VIEW_IDLE         0
+#define VIEW_EYES_NORMAL  1
+#define VIEW_EYES_SQUISH  2
+#define VIEW_CODE         3
+#define VIEW_DRAW         4
+#define VIEW_THINKING     5
+#define VIEW_HAPPY        6
+#define VIEW_HEART        7
+#define VIEW_SURPRISED    8
+#define VIEW_SLEEPY       9
+#define VIEW_LOADING      10
+#define VIEW_SAD          11
+#define VIEW_LOVE         12
 
-uint8_t  currentView  = VIEW_EYES_NORMAL;
-bool     busy         = false;
-bool     backlightOn  = true;
-uint8_t  animSpeed    = 1;   // 1=slow(default) 2=normal 3=fast
+uint8_t  currentView   = VIEW_IDLE;
+bool     busy          = false;
+bool     backlightOn   = true;
+uint8_t  animSpeed     = 1;
 
-uint16_t animBgColor  = 0;   // background for eye/logo animations
-uint16_t drawBgColor  = 0;   // background for canvas
+uint16_t animBgColor   = 0;
+uint16_t drawBgColor   = 0;
+
+// ── Idle animation state ──────────────────────────────────────
+bool     idleMode      = true;
+unsigned long lastIdleMs = 0;
+int      idlePhase     = 0;    // 0=rest, 1=blink1, 2=rest, 3=lookL, 4=rest, 5=blink2, 6=rest, 7=lookR
+int16_t  idleGazeX     = 0;    // 当前注视偏移
+#define  IDLE_BLINK_MS 3500   // 眨眼间隔
+#define  IDLE_GAZE_MS  7000   // 视线移动间隔
+
+// ── Animation state ──────────────────────────────────────────
+uint8_t  loadingDot   = 0;
+unsigned long moodAnimMs  = 0;
+uint8_t  moodStep        = 0;
+int16_t  loveHeartY[3]    = {18, 42, 18};
+int16_t  loveHeartBaseY[3] = {18, 42, 18};
 
 // ── Terminal ──────────────────────────────────────────────────
 #define TERM_COLS      15
@@ -209,11 +254,14 @@ void setBacklight(bool on) {
 }
 
 void initColours() {
-  // C_ORANGE = tft.color565(170, 72, 28);
   C_ORANGE = tft.color565(218, 17, 0);
   C_DARKBG = tft.color565(10,  12,  16);
   C_MUTED  = tft.color565(90,  88,  86);
   C_GREEN  = tft.color565(80, 220, 130);
+  C_PINK   = tft.color565(255, 105, 180);
+  C_BLUE   = tft.color565(80,  160, 255);
+  C_YELLOW = tft.color565(255, 220, 60);
+  C_RED    = tft.color565(220, 40,  40);
   animBgColor = C_ORANGE;
   drawBgColor = C_ORANGE;
 }
@@ -237,10 +285,9 @@ void drawLogoFilled(uint16_t bg, uint16_t fg) {
 }
 
 // ═════════════════════════════════════════════════════════════
-//  VIEWS
+//  EYE HELPERS
 // ═════════════════════════════════════════════════════════════
 
-// Eye helpers — shared constants via #define EYE_*
 inline int16_t eyeLX(int16_t ox) {
   return (DISP_W - (EYE_W * 2 + EYE_GAP)) / 2 + EYE_OX + ox;
 }
@@ -248,18 +295,32 @@ inline int16_t eyeRX(int16_t ox) { return eyeLX(ox) + EYE_W + EYE_GAP; }
 inline int16_t eyeY()            { return (DISP_H - EYE_H) / 2 - EYE_OY; }
 inline int16_t eyeCY()           { return eyeY() + EYE_H / 2; }
 
+// ═════════════════════════════════════════════════════════════
+//  VIEW DRAWING FUNCTIONS
+// ═════════════════════════════════════════════════════════════
+
+// ── Helper: draw a highlight dot in eyes (makes them look alive) ──
+void drawEyeHighlight(int16_t lx, int16_t rx, int16_t ey) {
+  // Small white dot near top-left of each eye for a "glassy" look
+  tft.fillRect(lx + 4, ey + 8,  5, 5, C_WHITE);
+  tft.fillRect(rx + 4, ey + 8,  5, 5, C_WHITE);
+}
+
+// ── 0/1. NORMAL / IDLE EYES — square pixel eyes ────────────
 void drawNormalEyes(int16_t ox = 0, bool blink = false) {
   tft.fillScreen(animBgColor);
   const int16_t lx = eyeLX(ox), rx = eyeRX(ox), ey = eyeY();
   if (!blink) {
     tft.fillRect(lx, ey, EYE_W, EYE_H, C_BLACK);
     tft.fillRect(rx, ey, EYE_W, EYE_H, C_BLACK);
+    drawEyeHighlight(lx, rx, ey);
   } else {
-    tft.fillRect(lx, ey + EYE_H / 2 - 3, EYE_W, 6, C_BLACK);
-    tft.fillRect(rx, ey + EYE_H / 2 - 3, EYE_W, 6, C_BLACK);
+    tft.fillRect(lx, ey + EYE_H/2 - 3, EYE_W, 6, C_BLACK);
+    tft.fillRect(rx, ey + EYE_H/2 - 3, EYE_W, 6, C_BLACK);
   }
 }
 
+// ── 2. SQUISH EYES — > < happy squint with blush ──────────
 void drawChevron(int16_t cx, int16_t cy, int16_t arm, int16_t reach,
                  uint8_t thk, bool rightFacing, uint16_t col) {
   for (int8_t t = -(int8_t)thk; t <= (int8_t)thk; t++) {
@@ -280,15 +341,37 @@ void drawSquishEyes(bool closed = false) {
   const int16_t reach = EYE_W / 2;
   const int16_t lcx   = lx + EYE_W / 2;
   const int16_t rcx   = rx + EYE_W / 2;
+
+  // Blush circles (soft pink, behind everything)
+  uint16_t blushC = tft.color565(255, 140, 120);
+  tft.fillCircle(lx - 2,  cy + 14, 8, blushC);
+  tft.fillCircle(rx + EYE_W + 2, cy + 14, 8, blushC);
+
   if (!closed) {
+    // > < chevrons
     drawChevron(lcx, cy, arm, reach, 10, true,  C_BLACK);
     drawChevron(rcx, cy, arm, reach, 10, false, C_BLACK);
+    // Small smile underneath
+    const int16_t mx = DISP_W/2, my = cy + EYE_H/2 + 8;
+    for (int8_t a = -10; a <= 10; a += 2) {
+      int16_t sy = my - (a*a) / 14;
+      tft.drawPixel(mx + a, sy,     C_BLACK);
+      tft.drawPixel(mx + a, sy + 1, C_BLACK);
+    }
   } else {
-    tft.fillRect(lx, cy - 5, EYE_W, 10, C_BLACK);
-    tft.fillRect(rx, cy - 5, EYE_W, 10, C_BLACK);
+    // Closed eyes: thick flat lines
+    tft.fillRect(lx, cy - 4, EYE_W, 8, C_BLACK);
+    tft.fillRect(rx, cy - 4, EYE_W, 8, C_BLACK);
+    // Small closed-mouth smile
+    const int16_t mx = DISP_W/2, my = cy + EYE_H/2 + 8;
+    for (int8_t a = -8; a <= 8; a += 2) {
+      int16_t sy = my - (a*a) / 18;
+      tft.drawPixel(mx + a, sy, C_BLACK);
+    }
   }
 }
 
+// ── 3. CODE VIEW ────────────────────────────────────────────
 void drawCodeView() {
   termMode = false;
   tft.fillScreen(C_DARKBG);
@@ -301,8 +384,366 @@ void drawCodeView() {
   tft.fillRect((DISP_W - 96) / 2, DISP_H / 2 + 52, 96, 3, C_ORANGE);
 }
 
+// ── 5. THINKING — eyes looking up, animated bouncing dots ───
+#define THINK_DOT_COUNT 3
+#define THINK_DOT_GAP   14   // spacing between dot centers
+#define THINK_TEXT_Y    (eyeY() + EYE_H + 14)     // = 124
+#define THINK_DOT_Y     (THINK_TEXT_Y + 28)        // = 152 (clear gap from text)
+#define THINK_DOT_R     4
+#define THINK_BOUNCE    5    // bounce-up pixels for active dot
+
+// Thinking animation state
+unsigned long lastThinkMs   = 0;
+uint8_t      thinkActiveDot  = 0;
+
+void drawThinkingEyes() {
+  tft.fillScreen(C_DARKBG);
+  const int16_t lx = eyeLX(0), rx = eyeRX(0), ey = eyeY();
+
+  // Half-height pupils = looking up (processing/thinking look)
+  int16_t pupilH = EYE_H / 2;
+  int16_t pupilY = ey;
+  tft.fillRect(lx, pupilY, EYE_W, pupilH, C_BLACK);
+  tft.fillRect(rx, pupilY, EYE_W, pupilH, C_BLACK);
+
+  // Eye highlights
+  tft.fillRect(lx + 20, pupilY + 4, 4, 4, C_WHITE);
+  tft.fillRect(rx + 20, pupilY + 4, 4, 4, C_WHITE);
+
+  // "thinking" label (centered, textSize 2 = 12px/char)
+  tft.setTextColor(C_ORANGE); tft.setTextSize(2);
+  const char* label = "thinking";
+  int16_t labelW = strlen(label) * 12;
+  tft.setCursor((DISP_W - labelW) / 2, THINK_TEXT_Y);
+  tft.print(label);
+}
+
+// Draw all 3 dots fresh (called once after drawThinkingEyes)
+void drawThinkingDots(uint8_t active) {
+  // 3 dots centered: totalW = 3*(2R) + 2*gap
+  int16_t totalW = THINK_DOT_COUNT * (THINK_DOT_R * 2)
+                 + (THINK_DOT_COUNT - 1) * THINK_DOT_GAP;
+  int16_t startX = (DISP_W - totalW) / 2 + THINK_DOT_R;
+
+  for (uint8_t i = 0; i < THINK_DOT_COUNT; i++) {
+    int16_t cx = startX + i * (THINK_DOT_R * 2 + THINK_DOT_GAP);
+    bool isActive = (i == active);
+    uint16_t color = isActive ? C_ORANGE : C_MUTED;
+    int16_t dotY   = isActive ? THINK_DOT_Y - THINK_BOUNCE : THINK_DOT_Y;
+    int16_t r      = isActive ? THINK_DOT_R + 1 : THINK_DOT_R;
+    tft.fillCircle(cx, dotY, r, color);
+  }
+}
+
+// Incremental update: only redraw the 2 dots that changed
+void updateThinkingDots(uint8_t prev, uint8_t active) {
+  int16_t totalW = THINK_DOT_COUNT * (THINK_DOT_R * 2)
+                 + (THINK_DOT_COUNT - 1) * THINK_DOT_GAP;
+  int16_t startX = (DISP_W - totalW) / 2 + THINK_DOT_R;
+
+  // Drop previous dot back to baseline
+  int16_t px = startX + prev * (THINK_DOT_R * 2 + THINK_DOT_GAP);
+  tft.fillCircle(px, THINK_DOT_Y - THINK_BOUNCE, THINK_DOT_R + 1, C_DARKBG);
+  tft.fillCircle(px, THINK_DOT_Y, THINK_DOT_R, C_MUTED);
+
+  // Bounce new active dot up
+  int16_t ax = startX + active * (THINK_DOT_R * 2 + THINK_DOT_GAP);
+  tft.fillCircle(ax, THINK_DOT_Y, THINK_DOT_R, C_DARKBG);
+  tft.fillCircle(ax, THINK_DOT_Y - THINK_BOUNCE, THINK_DOT_R + 1, C_ORANGE);
+}
+
+// ── 6. HAPPY — sparkle star eyes with twinkle ───────────────
+void drawHappyEyes() {
+  tft.fillScreen(animBgColor);
+  const int16_t lx = eyeLX(0), rx = eyeRX(0), ey = eyeY();
+  const int16_t lcx = lx + EYE_W/2, rcx = rx + EYE_W/2;
+  const int16_t cy  = eyeCY();
+
+  // Draw sparkle stars: thick 4-point star + diagonal rays
+  for (uint8_t s = 0; s < 2; s++) {
+    int16_t cx = (s == 0) ? lcx : rcx;
+
+    // Main cross (thick vertical + horizontal)
+    for (int8_t t = -2; t <= 2; t++) {
+      tft.drawLine(cx - 14, cy + t, cx + 14, cy + t, C_BLACK);
+      tft.drawLine(cx + t, cy - 14, cx + t, cy + 14, C_BLACK);
+    }
+    // Diagonal rays (X shape)
+    tft.drawLine(cx - 10, cy - 10, cx + 10, cy + 10, C_BLACK);
+    tft.drawLine(cx + 10, cy - 10, cx - 10, cy + 10, C_BLACK);
+    tft.drawLine(cx - 9,  cy - 10, cx + 9,  cy + 10, C_BLACK);
+    tft.drawLine(cx + 9,  cy - 10, cx - 9,  cy + 10, C_BLACK);
+
+    // Small sparkle dots at tips
+    uint16_t sparkC = tft.color565(255, 200, 50);
+    tft.fillCircle(cx - 14, cy,      2, sparkC);
+    tft.fillCircle(cx + 14, cy,      2, sparkC);
+    tft.fillCircle(cx,      cy - 14, 2, sparkC);
+    tft.fillCircle(cx,      cy + 14, 2, sparkC);
+
+    // Center highlight
+    tft.fillCircle(cx, cy, 3, C_WHITE);
+  }
+
+  // Big smile with rosy cheeks
+  uint16_t blushC = tft.color565(255, 150, 130);
+  tft.fillCircle(lx - 4,  cy + 14, 7, blushC);
+  tft.fillCircle(rx + EYE_W + 4, cy + 14, 7, blushC);
+
+  // Wide curved smile
+  const int16_t mx = DISP_W/2, my = eyeY() + EYE_H + 20;
+  for (int8_t a = -24; a <= 24; a += 2) {
+    int16_t sy = my - (a*a) / 22;
+    for (int8_t th = -1; th <= 1; th++) {
+      tft.drawPixel(mx + a, sy + th, C_BLACK);
+    }
+  }
+}
+
+// ── 7. HEART EYES — glossy heart-shaped pupils ──────────────
+void drawHeartEyes() {
+  tft.fillScreen(C_PINK);
+  const int16_t lx = eyeLX(0), rx = eyeRX(0), ey = eyeY();
+
+  // Eye whites
+  tft.fillRoundRect(lx, ey, EYE_W, EYE_H, 6, C_WHITE);
+  tft.fillRoundRect(rx, ey, EYE_W, EYE_H, 6, C_WHITE);
+
+  // Draw glossy hearts in each eye
+  for (uint8_t s = 0; s < 2; s++) {
+    int16_t cx = (s == 0) ? lx + EYE_W/2 : rx + EYE_W/2;
+    int16_t cy = eyeCY();
+
+    // Larger, better proportioned heart
+    uint16_t hc = C_RED;
+    // Top two bumps (larger, closer)
+    tft.fillCircle(cx - 5, cy - 5, 4, hc);
+    tft.fillCircle(cx + 5, cy - 5, 4, hc);
+    // Fill the gap between bumps
+    tft.fillRect(cx - 2, cy - 6, 4, 4, hc);
+    // Bottom triangle
+    tft.fillTriangle(cx - 9, cy - 2, cx + 9, cy - 2, cx, cy + 8, hc);
+    // Glossy highlight
+    tft.fillCircle(cx - 3, cy - 6, 2, C_WHITE);
+    tft.fillCircle(cx - 4, cy - 7, 1, C_WHITE);
+  }
+
+  // "love" label — white on pink, clear
+  tft.setTextColor(C_WHITE); tft.setTextSize(2);
+  tft.setCursor(DISP_W/2 - 28, eyeY() + EYE_H + 14);
+  tft.print("love");
+
+  // Small floating hearts in background
+  for (uint8_t i = 0; i < 2; i++) {
+    int16_t hx = 30 + i * 180;
+    int16_t hy = 20 + i * 15;
+    tft.fillCircle(hx - 2, hy - 2, 2, C_RED);
+    tft.fillCircle(hx + 2, hy - 2, 2, C_RED);
+    tft.fillTriangle(hx - 4, hy, hx + 4, hy, hx, hy + 4, C_RED);
+  }
+}
+
+// ── 8. SURPRISED — big round eyes, raised brows ────────────
+void drawSurprisedEyes() {
+  tft.fillScreen(C_BLUE);
+  const int16_t lcx = eyeLX(0) + EYE_W/2, rcx = eyeRX(0) + EYE_W/2;
+  const int16_t cy  = eyeCY();
+  const int16_t bigR = 17;
+
+  // Big white eye circles
+  tft.fillCircle(lcx, cy, bigR, C_WHITE);
+  tft.fillCircle(rcx, cy, bigR, C_WHITE);
+  // Eye outline for definition
+  tft.drawCircle(lcx, cy, bigR, C_BLACK);
+  tft.drawCircle(rcx, cy, bigR, C_BLACK);
+
+  // Small black pupils (pinpoint = shocked)
+  tft.fillCircle(lcx, cy, 4, C_BLACK);
+  tft.fillCircle(rcx, cy, 4, C_BLACK);
+
+  // Big glossy highlights
+  tft.fillCircle(lcx - 4, cy - 6, 3, C_WHITE);
+  tft.fillCircle(rcx - 4, cy - 6, 3, C_WHITE);
+
+  // Raised eyebrows (thin arcs above eyes)
+  for (uint8_t s = 0; s < 2; s++) {
+    int16_t bx = (s == 0) ? lcx : rcx;
+    for (int8_t a = -10; a <= 10; a += 3) {
+      int16_t by = cy - bigR - 8 - abs(a) / 3;
+      tft.drawPixel(bx + a,     by,     C_WHITE);
+      tft.drawPixel(bx + a + 1, by,     C_WHITE);
+      tft.drawPixel(bx + a,     by + 1, C_WHITE);
+    }
+  }
+
+  // Open round mouth
+  const int16_t mx = DISP_W/2, my = eyeY() + EYE_H + 24;
+  tft.fillCircle(mx, my, 9, C_BLACK);
+  tft.fillCircle(mx, my, 5, C_RED);
+}
+
+// ── 9. SLEEPY — heavy eyelids, floating Z's ────────────────
+// Z positions (above eyes, diagonal layout)
+#define SLEEPY_ZX  15    // left edge of Z zone
+#define SLEEPY_ZY  4     // top of Z zone
+#define SLEEPY_ZW  65    // width of Z zone
+#define SLEEPY_ZH  46    // height of Z zone
+
+void drawSleepyEyes() {
+  tft.fillScreen(C_DARKBG);
+  const int16_t lx = eyeLX(0), rx = eyeRX(0), ey = eyeY();
+
+  // Eyes: mostly closed (only bottom 1/3 visible as dark slit)
+  tft.fillRect(lx, ey + EYE_H*2/3, EYE_W, EYE_H/3, C_BLACK);
+  tft.fillRect(rx, ey + EYE_H*2/3, EYE_W, EYE_H/3, C_BLACK);
+
+  // Heavy eyelid (dark gray covering top, slightly droopy)
+  uint16_t lidC = tft.color565(30, 32, 38);
+  tft.fillRect(lx, ey, EYE_W, EYE_H*2/3, lidC);
+  tft.fillRect(rx, ey, EYE_W, EYE_H*2/3, lidC);
+
+  // Droopy eyelid line (slight downward angle at outer corners)
+  for (int8_t t = 0; t < 2; t++) {
+    tft.drawLine(lx - 2, ey + EYE_H*2/3 - 1 + t,
+                 lx + EYE_W + 2, ey + EYE_H*2/3 + 3 + t, C_MUTED);
+    tft.drawLine(rx - 2, ey + EYE_H*2/3 + 3 + t,
+                 rx + EYE_W + 2, ey + EYE_H*2/3 - 1 + t, C_MUTED);
+  }
+
+  // Three Z's in a diagonal line (top-left area, above eyes)
+  uint16_t zColor = tft.color565(180, 200, 220);
+  tft.setTextColor(zColor);
+  // Large Z (size 3, 18x24px) — top-left
+  tft.setTextSize(3);
+  tft.setCursor(SLEEPY_ZX, SLEEPY_ZY);
+  tft.print("z");
+  // Medium Z (size 2, 12x16px) — middle
+  tft.setTextSize(2);
+  tft.setCursor(SLEEPY_ZX + 23, SLEEPY_ZY + 20);
+  tft.print("Z");
+  // Small z (size 1, 6x8px) — bottom-right of group
+  tft.setTextSize(1);
+  tft.setCursor(SLEEPY_ZX + 40, SLEEPY_ZY + 30);
+  tft.print("z");
+}
+
+// ── 10. LOADING — smooth spinning wheel ─────────────────────
+void drawLoadingFrame(uint8_t dot) {
+  tft.fillScreen(C_DARKBG);
+  const int16_t cx = DISP_W/2, cy = DISP_H/2 - 20;
+
+  // Draw 8 dots in a ring, with smooth brightness gradient
+  for (uint8_t i = 0; i < 8; i++) {
+    float angle = i * PI / 4 - PI/2;
+    int16_t dx = cos(angle) * 32;
+    int16_t dy = sin(angle) * 32;
+
+    // Calculate brightness based on distance from active dot
+    int8_t dist = abs((int8_t)i - (int8_t)dot);
+    if (dist > 4) dist = 8 - dist;  // wrap around
+
+    uint16_t color;
+    int r;
+    if (dist == 0)      { color = C_ORANGE; r = 6; }
+    else if (dist == 1) { color = tft.color565(180, 60, 20); r = 5; }
+    else if (dist == 2) { color = tft.color565(120, 50, 30); r = 4; }
+    else                { color = C_MUTED; r = 3; }
+
+    tft.fillCircle(cx + dx, cy + dy, r, color);
+  }
+
+  // Center: small Clawd icon (simplified — just a dot)
+  tft.fillCircle(cx, cy, 4, C_ORANGE);
+  tft.setTextColor(C_ORANGE); tft.setTextSize(2);
+  tft.setCursor(cx - 26, cy + 52);
+  tft.print("Clawd");
+}
+
+// ── 11. SAD — droopy eyes, tear, pronounced frown ───────────
+void drawSadEyes() {
+  tft.fillScreen(C_DARKBG);
+  const int16_t lx = eyeLX(0), rx = eyeRX(0), ey = eyeY();
+  const int16_t cy = eyeCY();
+
+  // Eyes: normal black, slightly offset downward
+  tft.fillRect(lx, ey + 6, EYE_W, EYE_H, C_BLACK);
+  tft.fillRect(rx, ey + 6, EYE_W, EYE_H, C_BLACK);
+
+  // Glossy highlights (moved to bottom-right to look teary)
+  tft.fillCircle(lx + 22, cy + 10, 3, C_WHITE);
+  tft.fillCircle(rx + 22, cy + 10, 3, C_WHITE);
+
+  // Thick sad eyebrows (angle down toward center nose)
+  for (int8_t t = 0; t < 4; t++) {
+    // Left brow: outer high, inner low
+    tft.drawLine(lx - 4, ey - 4 + t,
+                 lx + EYE_W + 4, ey + 10 + t, C_BLUE);
+    // Right brow: outer high, inner low (mirror)
+    tft.drawLine(rx + EYE_W + 4, ey - 4 + t,
+                 rx - 4, ey + 10 + t, C_BLUE);
+  }
+
+  // Tear drops (both sides, bigger)
+  for (uint8_t s = 0; s < 2; s++) {
+    int16_t tx = (s == 0) ? lx + EYE_W + 4 : rx - 4;
+    tft.fillCircle(tx, cy + 12, 4, C_BLUE);
+    // Teardrop point (small triangle downward)
+    tft.fillTriangle(tx - 3, cy + 14, tx + 3, cy + 14,
+                     tx, cy + 20, C_BLUE);
+  }
+
+  // Sad frown (downturned mouth)
+  const int16_t mx = DISP_W/2, my = eyeY() + EYE_H + 28;
+  for (int8_t a = -16; a <= 16; a += 2) {
+    int16_t sy = my + (a*a) / 20;
+    for (int8_t th = -1; th <= 1; th++) {
+      tft.drawPixel(mx + a, sy + th, C_BLUE);
+    }
+  }
+}
+
+// ── 12. LOVE — blushing face, floating hearts ───────────────
+void drawLoveFace() {
+  tft.fillScreen(C_PINK);
+  const int16_t lx = eyeLX(0), rx = eyeRX(0), ey = eyeY();
+  const int16_t cy = eyeCY();
+
+  // Happy squint eyes in red (cuter than black)
+  uint16_t eyeC = tft.color565(200, 30, 40);
+  drawChevron(lx + EYE_W/2, cy, EYE_H/2, EYE_W/2, 8, true,  eyeC);
+  drawChevron(rx + EYE_W/2, cy, EYE_H/2, EYE_W/2, 8, false, eyeC);
+
+  // Large soft blush (gradient-like using layered circles)
+  uint16_t blush1 = tft.color565(255, 160, 160);
+  uint16_t blush2 = tft.color565(255, 130, 130);
+  for (uint8_t s = 0; s < 2; s++) {
+    int16_t bx = (s == 0) ? lx - 6 : rx + EYE_W + 6;
+    tft.fillCircle(bx, cy + 14, 9, blush1);
+    tft.fillCircle(bx, cy + 14, 5, blush2);
+  }
+
+  // Small smile
+  const int16_t mx = DISP_W/2, my = cy + EYE_H/2 + 10;
+  for (int8_t a = -8; a <= 8; a += 2) {
+    int16_t sy = my - (a*a) / 16;
+    tft.drawPixel(mx + a, sy, eyeC);
+    tft.drawPixel(mx + a, sy + 1, eyeC);
+  }
+
+  // Floating hearts — better placement
+  for (uint8_t i = 0; i < 3; i++) {
+    int16_t hx = 25 + i * 95;
+    int16_t hy = 18 + (i % 2) * 24;
+    uint16_t hc = (i == 1) ? C_RED : tft.color565(255, 80, 100);
+    int s = (i == 1) ? 3 : 2;  // middle heart bigger
+    tft.fillCircle(hx - s, hy - s, s, hc);
+    tft.fillCircle(hx + s, hy - s, s, hc);
+    tft.fillTriangle(hx - s*2, hy, hx + s*2, hy, hx, hy + s*3, hc);
+  }
+}
+
 // ═════════════════════════════════════════════════════════════
-//  TERMINAL
+//  TERMINAL (unchanged from original)
 // ═════════════════════════════════════════════════════════════
 
 void termClear() {
@@ -317,19 +758,17 @@ void termDrawHeader() {
   tft.drawFastHLine(0, TERM_PAD_Y, DISP_W, C_ORANGE);
 }
 
-// Prefix "clawd:~$ " in green, drawn only when the row has content
 void termDrawPrefix(int16_t yy) {
   tft.setTextColor(C_GREEN); tft.setTextSize(1);
   tft.setCursor(TERM_PAD_X, yy + 6);
   tft.print("clawd:~$ ");
 }
 
-#define PREFIX_PX 54   // 9 chars × 6px = 54px at textSize 1
+#define PREFIX_PX 54
 
 void termDrawLine(uint8_t r) {
   const int16_t yy = TERM_PAD_Y + 4 + r * TERM_CHAR_H;
   tft.fillRect(0, yy, DISP_W, TERM_CHAR_H, C_DARKBG);
-  // show prefix only on the currently active (cursor) line
   if (r == termRow) termDrawPrefix(yy);
   tft.setTextColor(C_WHITE); tft.setTextSize(2);
   tft.setCursor(TERM_PAD_X + PREFIX_PX, yy + 1);
@@ -345,23 +784,18 @@ void termDrawLastChar() {
   const int16_t yy    = TERM_PAD_Y + 4 + termRow * TERM_CHAR_H;
   const int16_t baseX = TERM_PAD_X + PREFIX_PX;
   const uint8_t prev  = termCol - 1;
-  // erase prev cell (had cursor block)
   tft.fillRect(baseX + prev * TERM_CHAR_W, yy + 1, TERM_CHAR_W, TERM_CHAR_H - 1, C_DARKBG);
   tft.setTextColor(C_WHITE); tft.setTextSize(2);
   tft.setCursor(baseX + prev * TERM_CHAR_W, yy + 1);
   tft.print(termLines[termRow][prev]);
-  // new cursor
   tft.fillRect(baseX + termCol * TERM_CHAR_W, yy + 1, TERM_CHAR_W - 2, TERM_CHAR_H - 2, C_GREEN);
 }
 
 void termDrawBackspace() {
   const int16_t yy    = TERM_PAD_Y + 4 + termRow * TERM_CHAR_H;
   const int16_t baseX = TERM_PAD_X + PREFIX_PX;
-  // erase deleted char + old cursor
   tft.fillRect(baseX + termCol * TERM_CHAR_W, yy + 1, TERM_CHAR_W * 2, TERM_CHAR_H - 1, C_DARKBG);
-  // new cursor
   tft.fillRect(baseX + termCol * TERM_CHAR_W, yy + 1, TERM_CHAR_W - 2, TERM_CHAR_H - 2, C_GREEN);
-  // if line now empty, erase the prefix too
   if (termLines[termRow].length() == 0) {
     tft.fillRect(0, yy, TERM_PAD_X + PREFIX_PX, TERM_CHAR_H, C_DARKBG);
   }
@@ -383,12 +817,11 @@ void termScroll() {
 void termAddChar(char c) {
   if (c == '\n' || c == '\r') {
     const int16_t yy = TERM_PAD_Y + 4 + termRow * TERM_CHAR_H;
-    // erase cursor on current row
     tft.fillRect(TERM_PAD_X + PREFIX_PX + termCol * TERM_CHAR_W,
                  yy + 1, TERM_CHAR_W, TERM_CHAR_H - 1, C_DARKBG);
     termRow++; termCol = 0;
     if (termRow >= TERM_ROWS) { termScroll(); return; }
-    termDrawLine(termRow);  // draws prefix on new line
+    termDrawLine(termRow);
   } else if (c == '\b' || c == 127) {
     if (termCol > 0) {
       termCol--;
@@ -400,7 +833,6 @@ void termAddChar(char c) {
       termRow++; termCol = 0;
       if (termRow >= TERM_ROWS) { termScroll(); return; }
     }
-    // draw prefix on first char of this line
     if (termCol == 0) termDrawPrefix(TERM_PAD_Y + 4 + termRow * TERM_CHAR_H);
     termLines[termRow] += c;
     termCol++;
@@ -450,8 +882,263 @@ void animLogoReveal() {
   busy = false;
 }
 
+void animHappyEyes() {
+  busy = true;
+  uint16_t savedBg = animBgColor;
+  for (uint8_t f = 0; f < 5; f++) {
+    // Alternate between orange and yellow background for sparkle effect
+    animBgColor = (f == 1 || f == 3) ? C_YELLOW : savedBg;
+    drawHappyEyes();
+    delay(speedMs(180));
+  }
+  animBgColor = savedBg;
+  drawHappyEyes();
+  busy = false;
+}
+
+// ── Loading spin state ──────────────────────────────────────
+unsigned long lastLoadMs = 0;
+
+// Loading animation now loops via loadingLoop() in main loop()
+void animLoading() {
+  busy = true;
+  idleMode = false;
+  loadingDot = 0;
+  lastLoadMs = millis();
+  drawLoadingFrame(0);
+  busy = false;  // non-blocking: loadingLoop() handles animation
+}
+
+void loadingLoop() {
+  if (currentView != VIEW_LOADING || busy || termMode) return;
+  unsigned long now = millis();
+  if (now - lastLoadMs > 120) {  // smooth spin
+    loadingDot = (loadingDot + 1) % 8;
+    drawLoadingFrame(loadingDot);
+    lastLoadMs = now;
+  }
+}
+
+// ── Happy twinkle animation (sparkle dots pulse) ──────────────
+void happyLoop() {
+  if (currentView != VIEW_HAPPY || busy || termMode) return;
+  unsigned long now = millis();
+  if (now - moodAnimMs > 650) {
+    moodStep = (moodStep + 1) % 2;
+    const int16_t lcx = eyeLX(0) + EYE_W/2, rcx = eyeRX(0) + EYE_W/2;
+    const int16_t cy  = eyeCY();
+    uint16_t sparkC = tft.color565(255, 200, 50);
+    // Toggle sparkle dots at star tips
+    for (uint8_t s = 0; s < 2; s++) {
+      int16_t cx = (s == 0) ? lcx : rcx;
+      if (moodStep == 1) {
+        // Flash: bright sparkle burst
+        tft.fillCircle(cx - 14, cy,      3, sparkC);
+        tft.fillCircle(cx + 14, cy,      3, sparkC);
+        tft.fillCircle(cx,      cy - 14, 3, sparkC);
+        tft.fillCircle(cx,      cy + 14, 3, sparkC);
+        // Extra tiny sparkles
+        tft.fillCircle(cx - 10, cy - 10, 2, C_WHITE);
+        tft.fillCircle(cx + 10, cy - 10, 2, C_WHITE);
+      } else {
+        // Normal: restore small dots
+        tft.fillCircle(cx - 14, cy,      2, sparkC);
+        tft.fillCircle(cx + 14, cy,      2, sparkC);
+        tft.fillCircle(cx,      cy - 14, 2, sparkC);
+        tft.fillCircle(cx,      cy + 14, 2, sparkC);
+        tft.fillCircle(cx - 10, cy - 10, 2, animBgColor);
+        tft.fillCircle(cx + 10, cy - 10, 2, animBgColor);
+      }
+    }
+    moodAnimMs = now;
+  }
+}
+
+// ── Heart pulse animation (hearts grow/shrink) ────────────────
+void heartLoop() {
+  if (currentView != VIEW_HEART || busy || termMode) return;
+  unsigned long now = millis();
+  if (now - moodAnimMs > 500) {
+    moodStep = (moodStep + 1) % 3;  // 0=normal, 1=big, 2=normal
+    const int16_t lcx = eyeLX(0) + EYE_W/2, rcx = eyeRX(0) + EYE_W/2;
+    const int16_t cy  = eyeCY();
+    int8_t delta = (moodStep == 1) ? 1 : 0;  // grow by 1px on pulse
+
+    for (uint8_t s = 0; s < 2; s++) {
+      int16_t cx = (s == 0) ? lcx : rcx;
+      // Erase old heart (fill white bg over heart area)
+      tft.fillRect(cx - 10, cy - 8, 20, 18, C_WHITE);
+      // Redraw heart with pulse size
+      int r = 4 + delta;
+      tft.fillCircle(cx - 5, cy - 5, r, C_RED);
+      tft.fillCircle(cx + 5, cy - 5, r, C_RED);
+      tft.fillRect(cx - 2, cy - 6, 4, 4, C_RED);
+      int t = 8 + delta;
+      tft.fillTriangle(cx - 9, cy - 2, cx + 9, cy - 2, cx, cy + t, C_RED);
+      // Glossy highlight
+      tft.fillCircle(cx - 3, cy - 6, 2, C_WHITE);
+    }
+    moodAnimMs = now;
+  }
+}
+
+// ── Sleepy Z float animation ─────────────────────────────────
+void sleepyLoop() {
+  if (currentView != VIEW_SLEEPY || busy || termMode) return;
+  unsigned long now = millis();
+  if (now - moodAnimMs > 800) {
+    moodStep = (moodStep + 1) % 4;
+    // Subtle float: small Y offsets, smooth loop
+    int16_t offsets[4] = {0, -2, -4, -2};
+    int16_t dy = offsets[moodStep];
+
+    // Erase only the Z zone (above eyes, won't touch eyes)
+    tft.fillRect(SLEEPY_ZX, SLEEPY_ZY, SLEEPY_ZW, SLEEPY_ZH, C_DARKBG);
+
+    // Redraw Z's at offset position
+    uint16_t zColor = tft.color565(180, 200, 220);
+    tft.setTextColor(zColor);
+    tft.setTextSize(3);
+    tft.setCursor(SLEEPY_ZX, SLEEPY_ZY + dy);
+    tft.print("z");
+    tft.setTextSize(2);
+    tft.setCursor(SLEEPY_ZX + 23, SLEEPY_ZY + 20 + dy);
+    tft.print("Z");
+    tft.setTextSize(1);
+    tft.setCursor(SLEEPY_ZX + 40, SLEEPY_ZY + 30 + dy);
+    tft.print("z");
+
+    moodAnimMs = now;
+  }
+}
+
+// ── Love hearts drift animation ──────────────────────────────
+void loveLoop() {
+  if (currentView != VIEW_LOVE || busy || termMode) return;
+  unsigned long now = millis();
+  if (now - moodAnimMs > 550) {
+    moodStep = (moodStep + 1) % 6;
+    int16_t dyOffsets[6] = {0, -4, -8, -12, -8, -4};
+
+    // Erase old floating hearts
+    for (uint8_t i = 0; i < 3; i++) {
+      int16_t hx = 25 + i * 95;
+      int16_t oldY = loveHeartY[i];
+      tft.fillRect(hx - 8, oldY - 7, 16, 16, C_PINK);
+    }
+
+    // Redraw at new Y positions
+    for (uint8_t i = 0; i < 3; i++) {
+      int16_t hx = 25 + i * 95;
+      loveHeartY[i] = loveHeartBaseY[i] + dyOffsets[(moodStep + i) % 6];
+      int16_t hy = loveHeartY[i];
+      uint16_t hc = (i == 1) ? C_RED : tft.color565(255, 80, 100);
+      int s = (i == 1) ? 3 : 2;
+      tft.fillCircle(hx - s, hy - s, s, hc);
+      tft.fillCircle(hx + s, hy - s, s, hc);
+      tft.fillTriangle(hx - s*2, hy, hx + s*2, hy, hx, hy + s*3, hc);
+    }
+    moodAnimMs = now;
+  }
+}
+
+// ── Surprised eye twitch animation ────────────────────────────
+void surprisedLoop() {
+  if (currentView != VIEW_SURPRISED || busy || termMode) return;
+  unsigned long now = millis();
+  if (now - moodAnimMs > 2500) {  // Every 2.5 seconds
+    moodStep = (moodStep + 1) % 2;
+    const int16_t lcx = eyeLX(0) + EYE_W/2, rcx = eyeRX(0) + EYE_W/2;
+    const int16_t cy  = eyeCY();
+    // Twitch: pupils briefly shrink
+    for (uint8_t s = 0; s < 2; s++) {
+      int16_t cx = (s == 0) ? lcx : rcx;
+      if (moodStep == 1) {
+        tft.fillCircle(cx, cy, 4, C_BLACK);  // shrink pupil
+      } else {
+        tft.fillCircle(cx, cy, 5, C_BLACK);  // restore
+      }
+    }
+    moodAnimMs = now;
+  }
+}
+
+// ── Sad tear grow/shrink animation ───────────────────────────
+void sadLoop() {
+  if (currentView != VIEW_SAD || busy || termMode) return;
+  unsigned long now = millis();
+  if (now - moodAnimMs > 650) {
+    moodStep = (moodStep + 1) % 3;  // 0=normal, 1=big, 2=normal
+    const int16_t lx = eyeLX(0), rx = eyeRX(0), cy = eyeCY();
+    // Tear grow/shrink on both sides
+    int r_small = 3, r_big = 5;  // tear radius oscillates
+    for (uint8_t s = 0; s < 2; s++) {
+      int16_t tx = (s == 0) ? lx + EYE_W + 4 : rx - 4;
+      // Erase old tear (circle + triangle tail)
+      tft.fillCircle(tx, cy + 12, r_big + 1, C_DARKBG);
+      tft.fillTriangle(tx - 4, cy + 13, tx + 4, cy + 13, tx, cy + 22, C_DARKBG);
+      // Redraw with current size
+      int r = (moodStep == 1) ? r_big : r_small;
+      int tail = (moodStep == 1) ? 8 : 5;
+      tft.fillCircle(tx, cy + 12, r, C_BLUE);
+      tft.fillTriangle(tx - 3, cy + 14, tx + 3, cy + 14, tx, cy + 12 + tail, C_BLUE);
+      // Tear highlight
+      if (moodStep == 1) tft.fillCircle(tx - 1, cy + 10, 1, C_WHITE);
+    }
+    moodAnimMs = now;
+  }
+}
+
 // ═════════════════════════════════════════════════════════════
-//  WEB PAGE
+//  IDLE LOOP — non-blocking gentle animations
+// ═════════════════════════════════════════════════════════════
+
+void idleLoop() {
+  if (!idleMode || busy || termMode) return;
+  if (currentView != VIEW_IDLE && currentView != VIEW_EYES_NORMAL) return;
+
+  unsigned long now = millis();
+
+  switch (idlePhase) {
+    case 0: // Rest phase — wait for next blink
+      if (now - lastIdleMs > IDLE_BLINK_MS) {
+        drawNormalEyes(idleGazeX, true);   // blink
+        lastIdleMs = now;
+        idlePhase = 1;
+      }
+      break;
+
+    case 1: // Blink frame → open eyes
+      if (now - lastIdleMs > 80) {
+        drawNormalEyes(idleGazeX, false);
+        lastIdleMs = now;
+        idlePhase = 2;
+      }
+      break;
+
+    case 2: // Rest — wait before gaze shift
+      if (now - lastIdleMs > IDLE_GAZE_MS) {
+        lastIdleMs = now;
+        idlePhase = 3;
+      }
+      break;
+
+    case 3: { // Shift gaze
+      // Cycle: center → left → center → right → center
+      static int16_t gazeSeq[] = {0, -10, 0, 10};
+      static uint8_t gazeIdx = 0;
+      idleGazeX = gazeSeq[gazeIdx];
+      gazeIdx = (gazeIdx + 1) % 4;
+      drawNormalEyes(idleGazeX, false);
+      lastIdleMs = now;
+      idlePhase = 0;
+      break;
+    }
+  }
+}
+
+// ═════════════════════════════════════════════════════════════
+//  WEB PAGE (updated with mood buttons)
 // ═════════════════════════════════════════════════════════════
 const char INDEX_HTML[] PROGMEM = R"rawhtml(
 <!DOCTYPE html>
@@ -459,17 +1146,17 @@ const char INDEX_HTML[] PROGMEM = R"rawhtml(
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>Clawd Mochi</title>
+<title>Clawd Mochi v2</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 body{background:#1c1c20;font-family:'Courier New',monospace;color:#e8e4dc;
   display:flex;flex-direction:column;align-items:center;
-  padding:20px 14px 52px;gap:14px;min-height:100vh}
+  padding:20px 14px 60px;gap:12px;min-height:100vh}
 
 .hdr{text-align:center;padding:2px 0 4px}
-.mascot{font-size:15px;color:#c96a3e;line-height:1.3;font-weight:bold;
+.mascot{font-size:14px;color:#c96a3e;line-height:1.3;font-weight:bold;
   font-family:'Courier New',monospace;display:block;letter-spacing:1px}
-.sitename{font-size:10px;color:#5a5048;margin-top:8px;letter-spacing:3px}
+.sitename{font-size:9px;color:#5a5048;margin-top:6px;letter-spacing:3px}
 
 .sec{width:100%;max-width:390px;font-size:10px;color:#8a8278;
   letter-spacing:2px;font-weight:bold;padding:0 2px}
@@ -493,22 +1180,28 @@ body{background:#1c1c20;font-family:'Courier New',monospace;color:#e8e4dc;
 .cbtn.dim{border-color:#2e2a28;color:#4a4540}
 
 /* View grid */
-.vgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%;max-width:390px}
-.vbtn{background:#252428;border:1.5px solid #38343a;border-radius:12px;
+.vgrid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;width:100%;max-width:390px}
+.vbtn{background:#252428;border:1.5px solid #38343a;border-radius:10px;
   color:#d8d4cc;font-family:'Courier New',monospace;
-  padding:14px 6px 10px;cursor:pointer;text-align:center;
+  padding:10px 4px 8px;cursor:pointer;text-align:center;
   transition:all .12s;user-select:none}
 .vbtn:active:not(:disabled){transform:scale(.94)}
 .vbtn:disabled{opacity:.3;cursor:default}
-.vbtn .ic{font-size:20px;display:block;margin-bottom:4px;line-height:1;color:#c96a3e}
-.vbtn .nm{font-size:12px;font-weight:bold;color:#e8e4dc}
-.vbtn .ht{font-size:9px;color:#8a8278;margin-top:3px}
+.vbtn .ic{font-size:18px;display:block;margin-bottom:2px;line-height:1;color:#c96a3e}
+.vbtn .nm{font-size:10px;font-weight:bold;color:#e8e4dc}
 .vbtn.active{border-color:#c96a3e;background:#201408}
-.vbtn[data-v="1"].active{border-color:#c96a3e;background:#201408}
-.vbtn[data-v="2"].active{border-color:#4a8acd;background:#0c1628}
-.vbtn[data-v="3"].active{border-color:#38343a;background:#201c18}
 
-/* Speed slider */
+/* Mood row */
+.mrow{display:flex;gap:5px;width:100%;max-width:390px;flex-wrap:wrap}
+.mbtn{flex:1;min-width:64px;background:#252428;border:1.5px solid #38343a;
+  border-radius:8px;color:#c0bab8;font-family:'Courier New',monospace;
+  font-size:9px;font-weight:bold;padding:8px 3px;cursor:pointer;
+  transition:all .12s;text-align:center;white-space:nowrap}
+.mbtn:active:not(:disabled){transform:scale(.92)}
+.mbtn:disabled{opacity:.3;cursor:default}
+.mbtn.hi{border-color:#c96a3e;color:#c96a3e}
+
+/* Speed + Colors */
 .speed-row{width:100%;max-width:390px;display:flex;align-items:center;gap:10px}
 .sl{font-size:10px;color:#6a6058;white-space:nowrap;min-width:36px}
 input[type=range]{flex:1;accent-color:#c96a3e;cursor:pointer;height:20px}
@@ -537,10 +1230,6 @@ input[type=range]{flex:1;accent-color:#c96a3e;cursor:pointer;height:20px}
 .cwrap{width:100%;max-width:390px;background:#222028;border:1.5px solid #38343a;
   border-radius:12px;padding:12px;flex-direction:column;gap:10px;display:none}
 .cwrap.open{display:flex}
-.crow{display:flex;gap:8px}
-.ci{display:flex;flex-direction:column;align-items:center;gap:4px;flex:1}
-.cl{font-size:10px;color:#7a7068;letter-spacing:1px;font-weight:bold}
-.cs{width:100%;height:38px;border-radius:7px;border:1.5px solid #38343a;cursor:pointer;padding:0}
 .dacts{display:flex;gap:7px}
 .db{flex:1;background:#1c1820;border:1.5px solid #38343a;border-radius:9px;
   color:#c0bab8;font-family:'Courier New',monospace;font-size:11px;
@@ -562,37 +1251,46 @@ canvas{width:100%;border-radius:8px;border:1.5px solid #38343a;
 
 <div class="hdr">
   <span class="mascot">&#x2590;&#x259B;&#x2588;&#x2588;&#x2588;&#x259C;&#x258C;<br>&#x259C;&#x2588;&#x2588;&#x2588;&#x2588;&#x2588;&#x259B;<br>&#x2598;&#x2598;&nbsp;&#x259D;&#x259D;</span>
-  <div class="sitename">CLAWD &middot; MOCHI &middot; CONTROLLER</div>
+  <div class="sitename">CLAWD &middot; MOCHI v2 &middot; CONTROLLER</div>
 </div>
 
 <div class="busy" id="busy"><div class="busy-i"></div></div>
+
+<div class="sec">// mood — quick expression triggers</div>
+<div class="mrow">
+  <button class="mbtn hi" onclick="setMood('idle')">&#x263C; idle</button>
+  <button class="mbtn" onclick="setMood('thinking')">&#x231B; think</button>
+  <button class="mbtn" onclick="setMood('happy')">&#x2B50; happy</button>
+  <button class="mbtn" onclick="setMood('heart')">&#x2764; heart</button>
+  <button class="mbtn" onclick="setMood('surprised')">&#x25CB; wow</button>
+  <button class="mbtn" onclick="setMood('sleepy')">&#x1F4A4; sleepy</button>
+  <button class="mbtn" onclick="setMood('loading')">&#x21BB; loading</button>
+  <button class="mbtn" onclick="setMood('sad')">&#x1F622; sad</button>
+  <button class="mbtn" onclick="setMood('love')">&#x1F497; blush</button>
+</div>
 
 <div class="sec">// controls</div>
 <div class="ctrl">
   <button class="cbtn on" id="blBtn" onclick="toggleBL()">&#9728; display on</button>
 </div>
 
-<div class="sec">// views</div>
+<div class="sec">// classic views</div>
 <div class="vgrid">
-  <button class="vbtn active" data-v="0" onclick="setView(0)">
+  <button class="vbtn active" data-v="1" onclick="setView(1)">
     <span class="ic">&#9632; &#9632;</span>
-    <span class="nm">Normal eyes</span>
-    <span class="ht">wiggle + blink</span>
-  </button>
-  <button class="vbtn" data-v="1" onclick="setView(1)">
-    <span class="ic">&gt; &lt;</span>
-    <span class="nm">Squish eyes</span>
-    <span class="ht">open / close</span>
+    <span class="nm">Normal</span>
   </button>
   <button class="vbtn" data-v="2" onclick="setView(2)">
-    <span class="ic">{ }</span>
-    <span class="nm">Claude Code</span>
-    <span class="ht">opens terminal</span>
+    <span class="ic">&gt; &lt;</span>
+    <span class="nm">Squish</span>
   </button>
-  <button class="vbtn" data-v="3" onclick="toggleCanvas()">
+  <button class="vbtn" data-v="3" onclick="setView(3)">
+    <span class="ic">{ }</span>
+    <span class="nm">Code</span>
+  </button>
+  <button class="vbtn" data-v="4" onclick="toggleCanvas()">
     <span class="ic">&#11035;</span>
     <span class="nm">Canvas</span>
-    <span class="ht">draw on display</span>
   </button>
 </div>
 
@@ -606,11 +1304,11 @@ canvas{width:100%;border-radius:8px;border:1.5px solid #38343a;
 <div class="ctrl">
   <div class="ci" style="flex:1;display:flex;flex-direction:column;gap:4px;align-items:stretch">
     <span class="cl" style="font-size:10px;color:#8a8278;letter-spacing:1px;font-weight:bold;text-align:center">BACKGROUND</span>
-    <input type="color" class="cs" id="bgCol" value="#aa4818" oninput="onBgChange(this.value)">
+    <input type="color" class="cs" id="bgCol" value="#aa4818" oninput="onBgChange(this.value)" style="width:100%;height:38px;border-radius:7px;border:1.5px solid #38343a;cursor:pointer;padding:0">
   </div>
   <div class="ci" style="flex:1;display:flex;flex-direction:column;gap:4px;align-items:stretch">
     <span class="cl" style="font-size:10px;color:#8a8278;letter-spacing:1px;font-weight:bold;text-align:center">PEN COLOR</span>
-    <input type="color" class="cs" id="penCol" value="#000000">
+    <input type="color" class="cs" id="penCol" value="#000000" style="width:100%;height:38px;border-radius:7px;border:1.5px solid #38343a;cursor:pointer;padding:0">
   </div>
 </div>
 
@@ -638,7 +1336,7 @@ canvas{width:100%;border-radius:8px;border:1.5px solid #38343a;
 <div class="toast" id="toast"></div>
 
 <script>
-let activeView  = 0;
+let activeView  = 1;
 let termOpen    = false;
 let canvasOpen  = false;
 let blOn        = true;
@@ -649,7 +1347,6 @@ let tt;
 
 const spdLabels = ['','slow','normal','fast'];
 
-// ── Toast ──────────────────────────────────────────────────────
 function toast(msg, ok=true) {
   const el = document.getElementById('toast');
   el.textContent = msg;
@@ -659,19 +1356,9 @@ function toast(msg, ok=true) {
   tt = setTimeout(() => el.classList.remove('show'), 1300);
 }
 
-// ── Busy ────────────────────────────────────────────────────────
 function setBusy(b) {
   isBusy = b;
   document.getElementById('busy').classList.toggle('show', b);
-  const locked = b || termOpen;
-  document.querySelectorAll('.vbtn').forEach(el => {
-    // when canvas open, keep canvas btn (data-v=3) active so user can exit
-    el.disabled = canvasOpen ? parseInt(el.dataset.v) !== 3 : locked;
-  });
-  document.querySelectorAll('.lbtn').forEach(el => el.disabled = locked || canvasOpen);
-  document.querySelectorAll('.cbtn').forEach(el => {
-    if (el.id !== 'blBtn') el.disabled = locked;
-  });
 }
 
 // ── HTTP ────────────────────────────────────────────────────────
@@ -689,6 +1376,15 @@ async function waitNotBusy() {
     } catch(e) {}
     await new Promise(r => setTimeout(r, 150));
   }
+}
+
+// ── Mood ─────────────────────────────────────────────────────────
+async function setMood(m) {
+  await req('/mood?m=' + m);
+  document.querySelectorAll('.mbtn').forEach(b => b.classList.remove('hi'));
+  event.target.classList.add('hi');
+  if (m === 'idle') { activeView = 0; }
+  toast(m);
 }
 
 // ── Background colour ───────────────────────────────────────────
@@ -710,19 +1406,16 @@ async function setSpeed(v) {
 // ── Views ───────────────────────────────────────────────────────
 async function setView(v) {
   if (isBusy || termOpen || canvasOpen) return;
-  if (v === 3) { toggleCanvas(); return; }  // canvas button in grid
-  const keys = ['w','s','d'];
+  if (v === 4) { toggleCanvas(); return; }
+  const keys = ['','w','s','d'];
   if (!await req('/cmd?k=' + keys[v])) return;
   activeView = v;
   document.querySelectorAll('.vbtn').forEach(b =>
     b.classList.toggle('active', parseInt(b.dataset.v) === v));
-  if (v === 2) {
+  if (v === 3) {
     termOpen = true;
     document.getElementById('twrap').classList.add('open');
-    setBusy(false);   // re-run to apply termOpen lock
-    setBusy(false);
-    document.querySelectorAll('.vbtn,.lbtn').forEach(b => b.disabled = true);
-    const cvb = document.getElementById('cvBtn'); if (cvb) cvb.disabled = true;
+    document.querySelectorAll('.vbtn,.mbtn').forEach(b => b.disabled = true);
     document.getElementById('tin').focus();
     toast('terminal open');
     return;
@@ -732,37 +1425,31 @@ async function setView(v) {
   setBusy(false);
 }
 
-// ── Logo animations (kept for startup, not exposed in UI) ──────
-
 // ── Backlight ───────────────────────────────────────────────────
 async function toggleBL() {
   blOn = !blOn;
   await req('/backlight?on=' + (blOn ? 1 : 0));
   const b = document.getElementById('blBtn');
-  b.textContent = blOn ? '\u2600 display on' : '\u25cb display off';
+  b.textContent = blOn ? '☀ display on' : '○ display off';
   b.classList.toggle('on', blOn);
   b.classList.toggle('dim', !blOn);
 }
 
-// ── Canvas toggle ───────────────────────────────────────────────
+// ── Canvas toggle ──────────────────────────────────────────────
 async function toggleCanvas() {
   canvasOpen = !canvasOpen;
   document.getElementById('cwrap').classList.toggle('open', canvasOpen);
-  const b = document.getElementById('cvBtn');
-  if (b) { b.classList.toggle('on', canvasOpen); b.textContent = canvasOpen ? '\u2b1b canvas on' : '\u2b1b canvas'; }
-  // highlight the canvas vbtn (data-v=3) in the grid
   document.querySelectorAll('.vbtn').forEach(btn =>
-    btn.classList.toggle('active', canvasOpen && parseInt(btn.dataset.v) === 3));
+    btn.classList.toggle('active', canvasOpen && parseInt(btn.dataset.v) === 4));
   await req('/canvas?on=' + (canvasOpen ? 1 : 0));
   if (canvasOpen) {
     const bg = document.getElementById('bgCol').value;
     redrawCanvas(bg);
     await req('/draw/clear?bg=' + encodeURIComponent(bg));
-    // lock all other buttons
-    document.querySelectorAll('.vbtn,.lbtn').forEach(b => b.disabled = true);
+    document.querySelectorAll('.vbtn,.mbtn').forEach(b => b.disabled = true);
     toast('canvas active');
   } else {
-    setBusy(false);   // re-evaluate locks
+    setBusy(false);
     toast('canvas off');
   }
 }
@@ -790,11 +1477,12 @@ async function closeTerm() {
   await req('/cmd?k=q');
   termOpen = false;
   document.getElementById('twrap').classList.remove('open');
+  document.querySelectorAll('.vbtn,.mbtn').forEach(b => b.disabled = false);
   setBusy(false);
   toast('terminal closed');
 }
 
-// ── Canvas drawing — send full stroke on finger lift ────────────
+// ── Canvas drawing ──────────────────────────────────────────────
 const cvs = document.getElementById('cvs');
 const ctx = cvs.getContext('2d');
 let strokePts = [];
@@ -817,7 +1505,6 @@ function startDraw(e) {
   strokePts = [];
   const p = getPos(e); lastX = p.x; lastY = p.y;
   strokePts.push({ x: Math.round(p.x), y: Math.round(p.y) });
-  // draw dot on canvas preview only — no display send yet
   ctx.beginPath(); ctx.arc(p.x, p.y, 2, 0, Math.PI * 2);
   ctx.fillStyle = document.getElementById('penCol').value; ctx.fill();
 }
@@ -847,7 +1534,6 @@ cvs.addEventListener('touchstart', startDraw, {passive:false});
 cvs.addEventListener('touchmove',  moveDraw,  {passive:false});
 cvs.addEventListener('touchend',   endDraw);
 
-// Clear = clear both web canvas and display
 async function clearAll() {
   const bg = document.getElementById('bgCol').value;
   redrawCanvas(bg);
@@ -855,24 +1541,21 @@ async function clearAll() {
   toast('cleared');
 }
 
-// Init: sync speed and backlight from ESP32, reset bg to default
+// Init
 (async () => {
   try {
     const r = await fetch('/state');
     const j = await r.json();
-    // Sync speed
     const spd = j.speed || 1;
     document.getElementById('spd').value = spd;
     document.getElementById('spdV').textContent = spdLabels[spd];
-    // Sync backlight
     if (j.bl === false) {
       blOn = false;
       const b = document.getElementById('blBtn');
-      b.textContent = '\u25cb display off';
+      b.textContent = '○ display off';
       b.classList.remove('on'); b.classList.add('dim');
     }
   } catch(e) {}
-  // Always reset bg picker to default orange on page load
   document.getElementById('bgCol').value = '#aa4818';
   redrawCanvas('#aa4818');
 })();
@@ -903,6 +1586,7 @@ void routeCmd() {
   }
 
   server.send(200, "application/json", "{\"ok\":1}");
+  idleMode = false;  // Explicit view selected, disable idle
   switch (c) {
     case 'w': currentView = VIEW_EYES_NORMAL; animNormalEyes(); break;
     case 's': currentView = VIEW_EYES_SQUISH; animSquishEyes(); break;
@@ -913,6 +1597,84 @@ void routeCmd() {
       currentView = VIEW_EYES_NORMAL;
       animLogoReveal();
       break;
+  }
+}
+
+// ── NEW: /mood?m=idle|thinking|happy|heart|surprised|sleepy|loading|sad|love ──
+void routeMood() {
+  if (!server.hasArg("m")) {
+    server.send(400, "application/json", "{\"e\":1}"); return;
+  }
+  String mood = server.arg("m");
+  server.send(200, "application/json", "{\"ok\":1}");
+
+  // Reset state for new mood
+  busy = false;
+  termMode = false;
+
+  if (mood == "idle") {
+    currentView = VIEW_IDLE;
+    idleMode = true;
+    idlePhase = 0;
+    idleGazeX = 0;
+    drawNormalEyes(0, false);
+
+  } else if (mood == "thinking") {
+    currentView = VIEW_THINKING;
+    idleMode = false;
+    busy = false;
+    thinkActiveDot = 0;
+    lastThinkMs = millis();
+    drawThinkingEyes();
+    drawThinkingDots(0);
+
+  } else if (mood == "happy") {
+    currentView = VIEW_HAPPY;
+    idleMode = false;
+    moodAnimMs = millis(); moodStep = 0;
+    animHappyEyes();
+
+  } else if (mood == "heart") {
+    currentView = VIEW_HEART;
+    idleMode = false;
+    moodAnimMs = millis(); moodStep = 0;
+    drawHeartEyes();
+
+  } else if (mood == "surprised") {
+    currentView = VIEW_SURPRISED;
+    idleMode = false;
+    moodAnimMs = millis(); moodStep = 0;
+    drawSurprisedEyes();
+
+  } else if (mood == "sleepy") {
+    currentView = VIEW_SLEEPY;
+    idleMode = false;
+    moodAnimMs = millis(); moodStep = 0;
+    drawSleepyEyes();
+
+  } else if (mood == "loading") {
+    currentView = VIEW_LOADING;
+    idleMode = false;
+    animLoading();
+
+  } else if (mood == "sad") {
+    currentView = VIEW_SAD;
+    idleMode = false;
+    moodAnimMs = millis(); moodStep = 0;
+    drawSadEyes();
+
+  } else if (mood == "love") {
+    currentView = VIEW_LOVE;
+    idleMode = false;
+    moodAnimMs = millis(); moodStep = 0;
+    // Reset floating heart positions
+    for (uint8_t i = 0; i < 3; i++) loveHeartY[i] = loveHeartBaseY[i];
+    drawLoveFace();
+
+  } else if (mood == "normal") {
+    currentView = VIEW_EYES_NORMAL;
+    idleMode = false;
+    animNormalEyes();
   }
 }
 
@@ -928,17 +1690,25 @@ void routeSpeed() {
   server.send(200, "application/json", "{\"ok\":1}");
 }
 
-// /redraw?bg=hex — set animBg and immediately redraw current view
 void routeRedraw() {
   if (server.hasArg("bg")) {
     animBgColor = hexToRgb565(server.arg("bg"));
     drawBgColor = animBgColor;
   }
   switch (currentView) {
+    case VIEW_IDLE:        drawNormalEyes(idleGazeX, false); break;
     case VIEW_EYES_NORMAL: drawNormalEyes(); break;
     case VIEW_EYES_SQUISH: drawSquishEyes(); break;
     case VIEW_CODE:        drawCodeView();   break;
     case VIEW_DRAW:        tft.fillScreen(drawBgColor); break;
+    case VIEW_THINKING:    drawThinkingEyes(); break;
+    case VIEW_HAPPY:       drawHappyEyes(); break;
+    case VIEW_HEART:       drawHeartEyes(); break;
+    case VIEW_SURPRISED:   drawSurprisedEyes(); break;
+    case VIEW_SLEEPY:      drawSleepyEyes(); break;
+    case VIEW_LOADING:     drawLoadingFrame(0); break;
+    case VIEW_SAD:         drawSadEyes(); break;
+    case VIEW_LOVE:        drawLoveFace(); break;
   }
   server.send(200, "application/json", "{\"ok\":1}");
 }
@@ -952,7 +1722,7 @@ void routeCanvas() {
 void routeDrawClear() {
   const String bg = server.hasArg("bg") ? server.arg("bg") : "#aa4818";
   drawBgColor = hexToRgb565(bg);
-  animBgColor = drawBgColor;  // keep in sync
+  animBgColor = drawBgColor;
   currentView = VIEW_DRAW; termMode = false;
   tft.fillScreen(drawBgColor);
   server.send(200, "application/json", "{\"ok\":1}");
@@ -996,7 +1766,6 @@ void routeBacklight() {
   server.send(200, "application/json", "{\"ok\":1}");
 }
 
-// Convert RGB565 back to #RRGGBB for state endpoint
 String rgb565ToHex(uint16_t c) {
   uint8_t r = ((c >> 11) & 0x1F) << 3;
   uint8_t g = ((c >> 5)  & 0x3F) << 2;
@@ -1028,7 +1797,7 @@ void setup() {
   pinMode(TFT_BLK, OUTPUT);
   setBacklight(true);
 
-  SPI.begin(8, -1, 10, TFT_CS);   // SCK=8, MOSI=10
+  SPI.begin(8, -1, 10, TFT_CS);
   tft.init(240, 240);
   tft.setSPISpeed(40000000);
   tft.setRotation(1);
@@ -1039,32 +1808,58 @@ void setup() {
   tft.setTextColor(C_WHITE); tft.setTextSize(3);
   tft.setCursor(DISP_W / 2 - 54, DISP_H / 2 - 22); tft.print("Clawd");
   tft.setCursor(DISP_W / 2 - 54, DISP_H / 2 + 14); tft.print("Mochi");
+  tft.setTextColor(C_MUTED); tft.setTextSize(1);
+  tft.setCursor(DISP_W/2 - 16, DISP_H/2 + 40); tft.print("v2");
   delay(1200);
 
-  // ── Logo shown once at startup ─────────────────────────────
+  // ── Logo reveal ────────────────────────────────────────────
   animLogoReveal();
 
-  // ── Start WiFi ─────────────────────────────────────────────
-  WiFi.mode(WIFI_AP);
-  WiFi.softAP(AP_SSID, AP_PASS);
+  // ── Start WiFi AP ───────────────────────────────────────────
+  // ── WiFi: AP + STA 双模 ────────────────────────────────────
+  WiFi.mode(WIFI_AP_STA);               // 同时开热点和连家里WiFi
+  WiFi.softAP(AP_SSID, AP_PASS);        // 热点：手机直连
 
-  // ── WiFi info screen (stays until first web request) ───────
+  // 连接家里 WiFi（电脑同网控制用）
+  if (strcmp(STA_SSID, "your-wifi-name") != 0) {
+    WiFi.config(staticIP, gateway, subnet, dns);  // 固定 IP，不会变
+    WiFi.begin(STA_SSID, STA_PASS);
+    int tries = 0;
+    while (WiFi.status() != WL_CONNECTED && tries < 40) {
+      delay(500); tries++;
+    }
+    if (WiFi.status() == WL_CONNECTED) {
+      staIP = WiFi.localIP().toString();
+    }
+  }
+
+  // ── WiFi info screen ────────────────────────────────────────
   tft.fillScreen(C_DARKBG);
   tft.fillRect(0, 0, DISP_W, 4, C_ORANGE);
   tft.setTextColor(C_WHITE);  tft.setTextSize(2);
   tft.setCursor(12, 16);  tft.print("WiFi: ClaWD-Mochi");
   tft.setTextColor(C_MUTED);  tft.setTextSize(1);
   tft.setCursor(12, 44);  tft.print("password: clawd1234");
-  tft.setTextColor(C_WHITE);  tft.setTextSize(2);
-  tft.setCursor(12, 68);  tft.print("Open browser:");
-  tft.setTextColor(C_ORANGE); tft.setTextSize(2);
-  tft.setCursor(12, 94);  tft.print("192.168.4.1");
+
+  tft.setTextColor(C_WHITE); tft.setTextSize(1);
+  tft.setCursor(12, 64); tft.print("AP:  192.168.4.1");
+  if (staIP.length() > 0) {
+    tft.setTextColor(C_GREEN);
+    tft.setCursor(12, 82); tft.print("LAN: " + staIP);
+  } else {
+    tft.setTextColor(C_MUTED);
+    tft.setCursor(12, 82); tft.print("(no home WiFi)");
+  }
   tft.setTextColor(C_MUTED);  tft.setTextSize(1);
-  tft.setCursor(12, 124); tft.print("press any button to start");
+  tft.setCursor(12, 108); tft.print("moods: idle thinking happy");
+  tft.setCursor(12, 124); tft.print("heart surprised sleepy");
+  tft.setCursor(12, 140); tft.print("loading sad love");
+  tft.setCursor(12, 168); tft.print("curl /mood?m=<name>");
 
   // ── Register routes ────────────────────────────────────────
   server.on("/",            HTTP_GET, routeRoot);
   server.on("/cmd",         HTTP_GET, routeCmd);
+  server.on("/mood",        HTTP_GET, routeMood);
   server.on("/char",        HTTP_GET, routeChar);
   server.on("/speed",       HTTP_GET, routeSpeed);
   server.on("/redraw",      HTTP_GET, routeRedraw);
@@ -1076,12 +1871,39 @@ void setup() {
   server.onNotFound(routeNotFound);
   server.begin();
 
-  // WiFi info stays on screen — first button press triggers setView/cmd
-  // which will replace it with the correct view
+  // Enter idle mode after showing info
+  delay(2000);
+  idleMode = true;
+  currentView = VIEW_IDLE;
+  drawNormalEyes(0, false);
+  lastIdleMs = millis();
 }
 
 // ═════════════════════════════════════════════════════════════
 //  LOOP
 // ═════════════════════════════════════════════════════════════
 
-void loop() { server.handleClient(); }
+// ── Thinking dot animation (called from loop) ──────────────
+void thinkingLoop() {
+  if (currentView != VIEW_THINKING || busy || termMode) return;
+  unsigned long now = millis();
+  if (now - lastThinkMs > 350) {  // 350ms per dot step
+    uint8_t prev = thinkActiveDot;
+    thinkActiveDot = (thinkActiveDot + 1) % THINK_DOT_COUNT;
+    updateThinkingDots(prev, thinkActiveDot);
+    lastThinkMs = now;
+  }
+}
+
+void loop() {
+  server.handleClient();
+  idleLoop();
+  thinkingLoop();
+  loadingLoop();
+  happyLoop();
+  heartLoop();
+  sleepyLoop();
+  loveLoop();
+  surprisedLoop();
+  sadLoop();
+}

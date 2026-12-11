@@ -1,6 +1,9 @@
 # Claude Code
 .claude/
 
+# Private WiFi credentials (keep real SSID/password out of git)
+wifi_secrets.h
+
 # Arduino IDE build output
 build/
 *.elf
